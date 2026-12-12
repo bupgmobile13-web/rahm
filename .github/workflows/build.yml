@@ -1,0 +1,203 @@
+name: Build APK Diagnostic
+
+on:
+push:
+branches: [main, master]
+workflow_dispatch:
+
+permissions:
+contents: read
+
+jobs:
+build:
+runs-on: ubuntu-latest
+
+steps:
+  - name: Checkout source
+    uses: actions/checkout@v4
+
+  - name: Prepare diagnostic folder
+    run: |
+      mkdir -p diagnostic
+
+      echo "BUILD DIAGNOSTIC REPORT" > diagnostic/report.txt
+      echo "Date: $(date -u)" >> diagnostic/report.txt
+      echo "Repository: $GITHUB_REPOSITORY" >> diagnostic/report.txt
+      echo "Branch: $GITHUB_REF_NAME" >> diagnostic/report.txt
+      echo "Commit: $GITHUB_SHA" >> diagnostic/report.txt
+
+  - name: Set up Java 17
+    uses: actions/setup-java@v4
+    with:
+      distribution: temurin
+      java-version: '17'
+
+  - name: Set up Gradle 8.7
+    uses: gradle/actions/setup-gradle@v4
+    with:
+      gradle-version: '8.7'
+
+  - name: Inspect project structure
+    run: |
+      {
+        echo ""
+        echo "===== PROJECT STRUCTURE ====="
+        pwd
+        ls -la
+
+        echo ""
+        echo "===== IMPORTANT FILES ====="
+        find . -maxdepth 4 -type f \
+          -name "settings.gradle" \
+          -o -name "settings.gradle.kts" \
+          -o -name "build.gradle" \
+          -o -name "build.gradle.kts" \
+          -o -name "gradle.properties" \
+          -o -name "gradlew" \
+          -o -name "AndroidManifest.xml"
+
+        echo ""
+        echo "===== JAVA ====="
+        java -version
+
+        echo ""
+        echo "===== GRADLE ====="
+        gradle --version
+
+        echo ""
+        echo "===== ANDROID SDK ====="
+        echo "ANDROID_HOME=$ANDROID_HOME"
+        echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+        ls -la "$ANDROID_HOME" 2>&1 || true
+
+        echo ""
+        echo "===== APP DIRECTORY ====="
+        ls -la app 2>&1 || true
+
+        echo ""
+        echo "===== WORKFLOW FILES ====="
+        find .github/workflows -maxdepth 2 -type f 2>&1 || true
+
+      } 2>&1 | tee diagnostic/environment.txt
+
+      cat diagnostic/environment.txt >> diagnostic/report.txt
+
+  - name: Check Gradle configuration
+    run: |
+      {
+        echo "===== GRADLE CONFIGURATION CHECK ====="
+
+        if [ -f settings.gradle ]; then
+          echo "FOUND settings.gradle"
+        elif [ -f settings.gradle.kts ]; then
+          echo "FOUND settings.gradle.kts"
+        else
+          echo "ERROR: settings.gradle NOT FOUND"
+        fi
+
+        if [ -f app/build.gradle ]; then
+          echo "FOUND app/build.gradle"
+        elif [ -f app/build.gradle.kts ]; then
+          echo "FOUND app/build.gradle.kts"
+        else
+          echo "ERROR: app/build.gradle NOT FOUND"
+        fi
+
+        if [ -f gradlew ]; then
+          echo "FOUND Gradle Wrapper"
+        else
+          echo "WARNING: Gradle Wrapper NOT FOUND"
+        fi
+
+        if [ -d app/src/main ]; then
+          echo "FOUND app/src/main"
+        else
+          echo "ERROR: app/src/main NOT FOUND"
+        fi
+
+      } 2>&1 | tee diagnostic/configuration.txt
+
+      cat diagnostic/configuration.txt >> diagnostic/report.txt
+
+  - name: Build APK with detailed error logging
+    id: build
+    continue-on-error: true
+    shell: bash
+    run: |
+      set +e
+
+      echo "===== STARTING GRADLE BUILD ====="
+
+      if [ ! -f settings.gradle ] && [ ! -f settings.gradle.kts ]; then
+        echo "BUILD ERROR: Gradle settings file missing"
+        RESULT=2
+
+      elif [ ! -d app ]; then
+        echo "BUILD ERROR: app directory missing"
+        RESULT=2
+
+      elif [ -f gradlew ]; then
+        chmod +x gradlew
+
+        ./gradlew --no-daemon \
+          --stacktrace \
+          --info \
+          :app:assembleDebug 2>&1 | tee diagnostic/build.log
+
+        RESULT=${PIPESTATUS[0]}
+
+      else
+        gradle --no-daemon \
+          --stacktrace \
+          --info \
+          :app:assembleDebug 2>&1 | tee diagnostic/build.log
+
+        RESULT=${PIPESTATUS[0]}
+      fi
+
+      echo ""
+      echo "===== BUILD EXIT CODE: $RESULT ====="
+
+      echo "exit_code=$RESULT" >> "$GITHUB_OUTPUT"
+
+      {
+        echo ""
+        echo "===== BUILD RESULT ====="
+        echo "Exit code: $RESULT"
+      } >> diagnostic/report.txt
+
+      if [ -f diagnostic/build.log ]; then
+        echo ""
+        echo "===== ERROR SUMMARY ====="
+
+        grep -n -i -E \
+          'error:|FAILURE:|What went wrong:|Caused by:|Could not resolve|Could not find|SDK location not found|Compilation failed' \
+          diagnostic/build.log | tail -n 100 \
+          | tee diagnostic/error-summary.txt || true
+      fi
+
+      exit 0
+
+  - name: Upload diagnostic reports
+    if: always()
+    uses: actions/upload-artifact@v4
+    with:
+      name: Rahmad-build-diagnostic
+      path: diagnostic/
+      if-no-files-found: warn
+
+  - name: Upload debug APK
+    if: always() && steps.build.outputs.exit_code == '0'
+    uses: actions/upload-artifact@v4
+    with:
+      name: Rahmad-debug-apk
+      path: app/build/outputs/apk/debug/*.apk
+      if-no-files-found: warn
+
+  - name: Report final build status
+    if: always() && steps.build.outputs.exit_code != '0'
+    run: |
+      echo "BUILD FAILED"
+      echo "Exit code: ${{ steps.build.outputs.exit_code }}"
+      echo "Download Rahmad-build-diagnostic from Actions Artifacts."
+      exit 1
