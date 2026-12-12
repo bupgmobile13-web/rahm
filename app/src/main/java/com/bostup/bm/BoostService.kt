@@ -48,7 +48,7 @@ class BoostService : Service() {
 
     private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
-            playbackCount = configs.count { it.playerState == AudioPlaybackConfiguration.PLAYER_STATE_STARTED }
+            playbackCount = configs.size
             publishStatus(true)
         }
     }
